@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct ContentView: View {
     @EnvironmentObject var manager: LaunchAgentManager
@@ -7,10 +8,6 @@ struct ContentView: View {
     @EnvironmentObject var notificationService: NotificationService
     @State private var selectedAgentID: String?
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    // Capture the saved ideals on creation rather than binding the live divider
-    // measurement back into the layout while the user is dragging it.
-    @State private var sidebarIdealWidth = IgnitionLayout.sidebarWidth
-    @State private var agentListIdealWidth = IgnitionLayout.agentListWidth
     @State private var showingCreateSheet = false
     @State private var showingImportAlert = false
     @State private var importMessage = ""
@@ -18,23 +15,19 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(selectedAgentID: $selectedAgentID)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                    IgnitionLayout.saveSidebar(width)
-                }
+                .background(SplitPanePersistence(pane: .sidebar))
                 .navigationSplitViewColumnWidth(
                     min: IgnitionLayout.sidebarMin,
-                    ideal: sidebarIdealWidth,
+                    ideal: IgnitionLayout.sidebarWidth,
                     max: IgnitionLayout.sidebarMax
                 )
         } content: {
             if manager.selectedDomain != nil {
                 AgentListView(selectedAgentID: $selectedAgentID)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                        IgnitionLayout.saveAgentList(width)
-                    }
+                    .background(SplitPanePersistence(pane: .agentList))
                     .navigationSplitViewColumnWidth(
                         min: IgnitionLayout.agentListMin,
-                        ideal: agentListIdealWidth,
+                        ideal: IgnitionLayout.agentListWidth,
                         max: IgnitionLayout.agentListMax
                     )
             } else {
@@ -58,12 +51,6 @@ struct ContentView: View {
                 }
             }
             .animation(.smooth(duration: 0.25), value: selectedAgentID)
-        }
-        .onChange(of: manager.selectedDomain) { _, domain in
-            if domain == nil {
-                // Keep the last actual list width before switching to the dashboard.
-                agentListIdealWidth = IgnitionLayout.agentListWidth
-            }
         }
         .searchable(text: $manager.searchText, prompt: "Filter agents...")
         .toolbar {
@@ -299,8 +286,8 @@ private enum IgnitionLayout {
     static let sidebarMax: CGFloat = 420
     static let agentListMin: CGFloat = 350
     static let agentListMax: CGFloat = 1000
-    private static let sidebarKey = "layout.sidebarWidth"
-    private static let agentListKey = "layout.agentListWidth"
+    private static let sidebarKey = "layout.v2.sidebarWidth"
+    private static let agentListKey = "layout.v2.agentListWidth"
 
     static var sidebarWidth: CGFloat {
         read(sidebarKey, fallback: 250, min: sidebarMin, max: sidebarMax)
@@ -333,6 +320,113 @@ private enum IgnitionLayout {
         let defaults = UserDefaults.standard
         if defaults.double(forKey: key) != Double(clamped) {
             defaults.set(Double(clamped), forKey: key)
+        }
+    }
+}
+
+
+// NavigationSplitView's ideal width is only a layout hint. Find the actual
+// native divider and restore its position after the window has been laid out.
+// Record user-driven divider changes, not provisional startup geometry.
+private struct SplitPanePersistence: NSViewRepresentable {
+    enum Pane {
+        case sidebar, agentList
+        var width: CGFloat {
+            switch self {
+            case .sidebar: IgnitionLayout.sidebarWidth
+            case .agentList: IgnitionLayout.agentListWidth
+            }
+        }
+        func save(_ width: CGFloat) {
+            switch self {
+            case .sidebar: IgnitionLayout.saveSidebar(width)
+            case .agentList: IgnitionLayout.saveAgentList(width)
+            }
+        }
+    }
+
+    let pane: Pane
+
+    func makeNSView(context: Context) -> ProbeView {
+        ProbeView(pane: pane)
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {}
+
+    @MainActor
+    final class ProbeView: NSView {
+        private let pane: Pane
+        private weak var split: NSSplitView?
+        private weak var paneView: NSView?
+        private var restoring = false
+
+        init(pane: Pane) {
+            self.pane = pane
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil {
+                NotificationCenter.default.removeObserver(self)
+                split = nil
+                paneView = nil
+                restoring = false
+            } else {
+                connectIfNeeded()
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            connectIfNeeded()
+        }
+
+        private func connectIfNeeded() {
+            guard window != nil, split == nil else { return }
+            var child: NSView = self
+            while let parent = child.superview {
+                if let candidate = parent as? NSSplitView, candidate.isVertical,
+                   let index = candidate.arrangedSubviews.firstIndex(where: { $0 === child }),
+                   index < candidate.arrangedSubviews.count - 1 {
+                    split = candidate
+                    paneView = child
+                    restoring = true
+                    NotificationCenter.default.addObserver(
+                        self, selector: #selector(splitDidResize(_:)),
+                        name: NSSplitView.didResizeSubviewsNotification, object: candidate
+                    )
+                    Task { @MainActor [weak self, weak candidate, weak child] in
+                        // Allow native window-frame restoration and initial
+                        // SwiftUI column negotiation to finish first.
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard let self, let candidate, let child,
+                              self.split === candidate, self.paneView === child,
+                              self.window != nil else { return }
+                        defer { self.restoring = false }
+                        guard let i = candidate.arrangedSubviews.firstIndex(where: { $0 === child }),
+                              i < candidate.arrangedSubviews.count - 1,
+                              !candidate.isSubviewCollapsed(child) else { return }
+                        let position = child.frame.minX + self.pane.width
+                        let lower = candidate.minPossiblePositionOfDivider(at: i)
+                        let upper = candidate.maxPossiblePositionOfDivider(at: i)
+                        guard lower <= upper else { return }
+                        candidate.setPosition(Swift.min(upper, Swift.max(lower, position)), ofDividerAt: i)
+                    }
+                    return
+                }
+                child = parent
+            }
+        }
+
+        @objc private func splitDidResize(_ notification: Notification) {
+            guard !restoring, let split, let paneView,
+                  !split.isSubviewCollapsed(paneView),
+                  window?.inLiveResize == false,
+                  NSEvent.pressedMouseButtons & 1 != 0 else { return }
+            pane.save(paneView.frame.width)
         }
     }
 }
