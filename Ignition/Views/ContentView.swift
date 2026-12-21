@@ -7,6 +7,10 @@ struct ContentView: View {
     @EnvironmentObject var notificationService: NotificationService
     @State private var selectedAgentID: String?
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    // Capture the saved ideals on creation rather than binding the live divider
+    // measurement back into the layout while the user is dragging it.
+    @State private var sidebarIdealWidth = IgnitionLayout.sidebarWidth
+    @State private var agentListIdealWidth = IgnitionLayout.agentListWidth
     @State private var showingCreateSheet = false
     @State private var showingImportAlert = false
     @State private var importMessage = ""
@@ -14,11 +18,25 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(selectedAgentID: $selectedAgentID)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    IgnitionLayout.saveSidebar(width)
+                }
+                .navigationSplitViewColumnWidth(
+                    min: IgnitionLayout.sidebarMin,
+                    ideal: sidebarIdealWidth,
+                    max: IgnitionLayout.sidebarMax
+                )
         } content: {
             if manager.selectedDomain != nil {
                 AgentListView(selectedAgentID: $selectedAgentID)
-                    .navigationSplitViewColumnWidth(min: 350, ideal: 450, max: 600)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        IgnitionLayout.saveAgentList(width)
+                    }
+                    .navigationSplitViewColumnWidth(
+                        min: IgnitionLayout.agentListMin,
+                        ideal: agentListIdealWidth,
+                        max: IgnitionLayout.agentListMax
+                    )
             } else {
                 // Health dashboard takes full width
                 Text("")
@@ -40,6 +58,12 @@ struct ContentView: View {
                 }
             }
             .animation(.smooth(duration: 0.25), value: selectedAgentID)
+        }
+        .onChange(of: manager.selectedDomain) { _, domain in
+            if domain == nil {
+                // Keep the last actual list width before switching to the dashboard.
+                agentListIdealWidth = IgnitionLayout.agentListWidth
+            }
         }
         .searchable(text: $manager.searchText, prompt: "Filter agents...")
         .toolbar {
@@ -265,5 +289,50 @@ struct EmptyDetailView: View {
                 .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// Store sizes in points, not pixels, so the layout can be restored on Retina
+// and non-Retina displays. Ignore collapsed/transient zero-size columns.
+private enum IgnitionLayout {
+    static let sidebarMin: CGFloat = 200
+    static let sidebarMax: CGFloat = 420
+    static let agentListMin: CGFloat = 350
+    static let agentListMax: CGFloat = 1000
+    private static let sidebarKey = "layout.sidebarWidth"
+    private static let agentListKey = "layout.agentListWidth"
+
+    static var sidebarWidth: CGFloat {
+        read(sidebarKey, fallback: 250, min: sidebarMin, max: sidebarMax)
+    }
+
+    static var agentListWidth: CGFloat {
+        read(agentListKey, fallback: 540, min: agentListMin, max: agentListMax)
+    }
+
+    static func saveSidebar(_ width: CGFloat) {
+        save(width, key: sidebarKey, min: sidebarMin, max: sidebarMax)
+    }
+
+    static func saveAgentList(_ width: CGFloat) {
+        save(width, key: agentListKey, min: agentListMin, max: agentListMax)
+    }
+
+    private static func read(_ key: String, fallback: CGFloat, min: CGFloat, max: CGFloat) -> CGFloat {
+        guard let number = UserDefaults.standard.object(forKey: key) as? NSNumber else {
+            return fallback
+        }
+        let width = CGFloat(number.doubleValue)
+        guard width.isFinite, width >= min, width <= max else { return fallback }
+        return width
+    }
+
+    private static func save(_ width: CGFloat, key: String, min: CGFloat, max: CGFloat) {
+        guard width.isFinite, width >= min - 1 else { return }
+        let clamped = Swift.min(max, Swift.max(min, width.rounded()))
+        let defaults = UserDefaults.standard
+        if defaults.double(forKey: key) != Double(clamped) {
+            defaults.set(Double(clamped), forKey: key)
+        }
     }
 }
