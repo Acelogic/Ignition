@@ -21,8 +21,6 @@ class LogTailService: ObservableObject {
     private var stderrSource: DispatchSourceFileSystemObject?
     private var stdoutHandle: FileHandle?
     private var stderrHandle: FileHandle?
-    private var stdoutFD: Int32 = -1
-    private var stderrFD: Int32 = -1
 
     private let maxLines = 5000
 
@@ -35,7 +33,7 @@ class LogTailService: ObservableObject {
         if let path = stdoutPath {
             startTailingFile(path: path, isError: false)
         }
-        if let path = stderrPath {
+        if let path = stderrPath, path != stdoutPath {
             startTailingFile(path: path, isError: true)
         }
 
@@ -56,8 +54,6 @@ class LogTailService: ObservableObject {
         stdoutHandle = nil
         stderrHandle = nil
 
-        if stdoutFD >= 0 { close(stdoutFD); stdoutFD = -1 }
-        if stderrFD >= 0 { close(stderrFD); stderrFD = -1 }
 
         isActive = false
     }
@@ -104,7 +100,7 @@ class LogTailService: ObservableObject {
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: [.extend, .delete, .rename],
-            queue: .global(qos: .userInitiated)
+            queue: .main
         )
 
         source.setEventHandler { [weak self] in
@@ -137,11 +133,9 @@ class LogTailService: ObservableObject {
         if isError {
             stderrSource = source
             stderrHandle = handle
-            stderrFD = fd
         } else {
             stdoutSource = source
             stdoutHandle = handle
-            stdoutFD = fd
         }
     }
 
@@ -172,7 +166,5 @@ class LogTailService: ObservableObject {
     deinit {
         stdoutSource?.cancel()
         stderrSource?.cancel()
-        if stdoutFD >= 0 { Darwin.close(stdoutFD) }
-        if stderrFD >= 0 { Darwin.close(stderrFD) }
     }
 }

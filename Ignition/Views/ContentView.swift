@@ -5,7 +5,7 @@ struct ContentView: View {
     @EnvironmentObject var historyService: ActivityHistoryService
     @EnvironmentObject var healthMonitor: HealthMonitorService
     @EnvironmentObject var notificationService: NotificationService
-    @State private var selectedAgent: LaunchAgent?
+    @State private var selectedAgentID: String?
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var showingCreateSheet = false
     @State private var showingImportAlert = false
@@ -13,11 +13,11 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(selectedAgent: $selectedAgent)
+            SidebarView(selectedAgentID: $selectedAgentID)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
         } content: {
             if manager.selectedDomain != nil {
-                AgentListView(selectedAgent: $selectedAgent)
+                AgentListView(selectedAgentID: $selectedAgentID)
                     .navigationSplitViewColumnWidth(min: 350, ideal: 450, max: 600)
             } else {
                 // Health dashboard takes full width
@@ -28,7 +28,10 @@ struct ContentView: View {
             Group {
                 if manager.selectedDomain == nil {
                     HealthDashboardView()
-                } else if let agent = selectedAgent {
+                } else if let id = selectedAgentID,
+                    let agent = manager.agents.first(where: {
+                        $0.id == id && $0.domain == manager.selectedDomain
+                    }) {
                     AgentDetailView(agent: agent)
                         .id(agent.id)
                         .transition(.opacity.combined(with: .move(edge: .trailing)))
@@ -36,7 +39,7 @@ struct ContentView: View {
                     EmptyDetailView()
                 }
             }
-            .animation(.smooth(duration: 0.25), value: selectedAgent?.id)
+            .animation(.smooth(duration: 0.25), value: selectedAgentID)
         }
         .searchable(text: $manager.searchText, prompt: "Filter agents...")
         .toolbar {
@@ -128,7 +131,7 @@ enum SidebarSelection: Hashable {
 struct SidebarView: View {
     @EnvironmentObject var manager: LaunchAgentManager
     @EnvironmentObject var healthMonitor: HealthMonitorService
-    @Binding var selectedAgent: LaunchAgent?
+    @Binding var selectedAgentID: String?
     @State private var isRefreshing = false
     @State private var sidebarSelection: SidebarSelection? = .domain(.userAgents)
 
