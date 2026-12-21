@@ -3,7 +3,7 @@ import AppKit
 
 struct AgentListView: View {
     @EnvironmentObject var manager: LaunchAgentManager
-    @Binding var selectedAgent: LaunchAgent?
+    @Binding var selectedAgentID: String?
     @State private var showingCreateSheet = false
     @State private var bulkMode = false
 
@@ -37,7 +37,7 @@ struct AgentListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
                 } else {
-                    List(manager.filteredAgents, selection: $selectedAgent) { agent in
+                    List(manager.filteredAgents, selection: $selectedAgentID) { agent in
                         HStack(spacing: 0) {
                             if bulkMode {
                                 Button {
@@ -52,7 +52,7 @@ struct AgentListView: View {
                             }
                             AgentRowView(agent: agent)
                         }
-                        .tag(agent)
+                        .tag(agent.id)
                         .contextMenu {
                             AgentContextMenu(agent: agent)
                         }

@@ -54,6 +54,14 @@ struct AgentDetailView: View {
             }
             .frame(minWidth: 360)
         }
+        .alert("Service action failed", isPresented: Binding(
+            get: { actionError != nil },
+            set: { if !$0 { actionError = nil } }
+        )) {
+            Button("OK") { actionError = nil }
+        } message: {
+            Text(actionError ?? "")
+        }
         .navigationTitle(agent.displayName)
         .textSelection(.enabled)
     }
@@ -115,6 +123,7 @@ struct AgentDetailView: View {
     // MARK: - Actions
 
     @State private var actionInProgress: String?
+    @State private var actionError: String?
 
     private var actionsSection: some View {
         HStack(spacing: 12) {
@@ -122,7 +131,10 @@ struct AgentDetailView: View {
                 ActionButton(title: "Stop", icon: "stop.fill", color: .red, isLoading: actionInProgress == "stop") {
                     actionInProgress = "stop"
                     Task {
-                        await manager.stopAgent(agent)
+                        if !(await manager.stopAgent(agent)) {
+                            actionError = manager.errorMessage ??
+                                "Unable to stop service."
+                        }
                         withAnimation { actionInProgress = nil }
                     }
                 }
@@ -133,7 +145,10 @@ struct AgentDetailView: View {
                 ActionButton(title: "Load", icon: "arrow.down.circle.fill", color: .blue, isLoading: actionInProgress == "load") {
                     actionInProgress = "load"
                     Task {
-                        await manager.loadAgent(agent)
+                        if !(await manager.loadAgent(agent)) {
+                            actionError = manager.errorMessage ??
+                                "Unable to load service."
+                        }
                         withAnimation { actionInProgress = nil }
                     }
                 }
@@ -142,7 +157,10 @@ struct AgentDetailView: View {
                 ActionButton(title: "Unload", icon: "arrow.up.circle.fill", color: .orange, isLoading: actionInProgress == "unload") {
                     actionInProgress = "unload"
                     Task {
-                        await manager.unloadAgent(agent)
+                        if !(await manager.unloadAgent(agent)) {
+                            actionError = manager.errorMessage ??
+                                "Unable to unload service."
+                        }
                         withAnimation { actionInProgress = nil }
                     }
                 }
@@ -153,7 +171,10 @@ struct AgentDetailView: View {
                 ActionButton(title: "Start", icon: "play.fill", color: .green, isLoading: actionInProgress == "start") {
                     actionInProgress = "start"
                     Task {
-                        await manager.startAgent(agent)
+                        if !(await manager.startAgent(agent)) {
+                            actionError = manager.errorMessage ??
+                                "Unable to start service."
+                        }
                         withAnimation { actionInProgress = nil }
                     }
                 }

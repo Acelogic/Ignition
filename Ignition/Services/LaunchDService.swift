@@ -192,6 +192,9 @@ class LaunchAgentManager: ObservableObject {
 
     func loadAgent(_ agent: LaunchAgent) async -> Bool {
         let result = await runLaunchctl(["load", agent.plistPath])
+        errorMessage = result.success ? nil :
+            (result.error.isEmpty ? "Service command failed" : result.error)
+
         if result.success {
             await refreshStatus()
         }
@@ -200,6 +203,9 @@ class LaunchAgentManager: ObservableObject {
 
     func unloadAgent(_ agent: LaunchAgent) async -> Bool {
         let result = await runLaunchctl(["unload", agent.plistPath])
+        errorMessage = result.success ? nil :
+            (result.error.isEmpty ? "Service command failed" : result.error)
+
         if result.success {
             await refreshStatus()
         }
@@ -208,6 +214,9 @@ class LaunchAgentManager: ObservableObject {
 
     func startAgent(_ agent: LaunchAgent) async -> Bool {
         let result = await runLaunchctl(["start", agent.label])
+        errorMessage = result.success ? nil :
+            (result.error.isEmpty ? "Service command failed" : result.error)
+
         if result.success {
             try? await Task.sleep(for: .milliseconds(500))
             await refreshStatus()
@@ -217,6 +226,9 @@ class LaunchAgentManager: ObservableObject {
 
     func stopAgent(_ agent: LaunchAgent) async -> Bool {
         let result = await runLaunchctl(["stop", agent.label])
+        errorMessage = result.success ? nil :
+            (result.error.isEmpty ? "Service command failed" : result.error)
+
         if result.success {
             try? await Task.sleep(for: .milliseconds(500))
             await refreshStatus()
