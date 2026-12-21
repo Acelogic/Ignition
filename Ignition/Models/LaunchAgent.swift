@@ -134,7 +134,12 @@ struct LaunchAgent: Identifiable, Hashable {
     }
 
     static func == (lhs: LaunchAgent, rhs: LaunchAgent) -> Bool {
-        lhs.id == rhs.id
+        lhs.id == rhs.id &&
+        lhs.status == rhs.status &&
+        lhs.pid == rhs.pid &&
+        lhs.lastExitStatus == rhs.lastExitStatus &&
+        NSDictionary(dictionary: lhs.plistContents)
+            .isEqual(NSDictionary(dictionary: rhs.plistContents))
     }
 
     func hash(into hasher: inout Hasher) {

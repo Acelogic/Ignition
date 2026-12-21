@@ -1,7 +1,11 @@
 import SwiftUI
+import AppKit
 
 struct MenuBarView: View {
     @EnvironmentObject var manager: LaunchAgentManager
+    @Environment(\.openWindow) private var openWindow
+    @AppStorage("showDockIcon") private var showDockIcon = true
+    @State private var dockPolicyFailed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -50,13 +54,37 @@ struct MenuBarView: View {
 
             Divider()
 
+            Toggle("Show Dock icon", isOn: Binding(
+                get: { showDockIcon },
+                set: { visible in
+                    if NSApp.setActivationPolicy(visible ? .regular : .accessory) {
+                        showDockIcon = visible
+                        dockPolicyFailed = false
+                    } else {
+                        dockPolicyFailed = true
+                    }
+                }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            if dockPolicyFailed {
+                Text("Unable to change Dock visibility.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+            }
+
+            Divider()
+
             // Footer actions
             HStack {
                 Button("Open Ignition") {
+                    openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
-                    if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
-                        window.makeKeyAndOrderFront(nil)
-                    }
                 }
                 .buttonStyle(.plain)
                 .font(.system(.caption, weight: .medium))
