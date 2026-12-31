@@ -11,18 +11,28 @@ struct LogLine: Identifiable, Equatable {
     }
 }
 
+/// Owns a resumed DispatchSource and its cancellation. Marked Sendable because
+/// cancel() only forwards to the thread-safe DispatchSource.
+private final class LogFileTail: @unchecked Sendable {
+    let source: DispatchSourceFileSystemObject
+
+    init(source: DispatchSourceFileSystemObject) {
+        self.source = source
+    }
+
+    nonisolated func cancel() {
+        source.cancel()
+    }
+}
+
 @MainActor
 class LogTailService: ObservableObject {
     @Published var lines: [LogLine] = []
     @Published var isActive = false
     @Published var errorMessage: String?
 
-    private var stdoutSource: DispatchSourceFileSystemObject?
-    private var stderrSource: DispatchSourceFileSystemObject?
-    private var stdoutHandle: FileHandle?
-    private var stderrHandle: FileHandle?
-    private var stdoutFD: Int32 = -1
-    private var stderrFD: Int32 = -1
+    private var stdoutTail: LogFileTail?
+    private var stderrTail: LogFileTail?
 
     private let maxLines = 5000
 
@@ -33,32 +43,23 @@ class LogTailService: ObservableObject {
         isActive = true
 
         if let path = stdoutPath {
-            startTailingFile(path: path, isError: false)
+            stdoutTail = startTailingFile(path: path, isError: false)
         }
         if let path = stderrPath {
-            startTailingFile(path: path, isError: true)
+            stderrTail = startTailingFile(path: path, isError: true)
         }
 
-        if stdoutSource == nil && stderrSource == nil {
+        if stdoutTail == nil && stderrTail == nil {
             errorMessage = "Could not open any log files"
             isActive = false
         }
     }
 
     func stop() {
-        stdoutSource?.cancel()
-        stderrSource?.cancel()
-        stdoutSource = nil
-        stderrSource = nil
-
-        stdoutHandle?.closeFile()
-        stderrHandle?.closeFile()
-        stdoutHandle = nil
-        stderrHandle = nil
-
-        if stdoutFD >= 0 { close(stdoutFD); stdoutFD = -1 }
-        if stderrFD >= 0 { close(stderrFD); stderrFD = -1 }
-
+        stdoutTail?.cancel()
+        stderrTail?.cancel()
+        stdoutTail = nil
+        stderrTail = nil
         isActive = false
     }
 
@@ -66,17 +67,17 @@ class LogTailService: ObservableObject {
         lines = []
     }
 
-    private func startTailingFile(path: String, isError: Bool) {
+    private func startTailingFile(path: String, isError: Bool) -> LogFileTail? {
         let expandedPath = NSString(string: path).expandingTildeInPath
         let fm = FileManager.default
 
         guard fm.fileExists(atPath: expandedPath),
               fm.isReadableFile(atPath: expandedPath) else {
-            return
+            return nil
         }
 
         guard let handle = FileHandle(forReadingAtPath: expandedPath) else {
-            return
+            return nil
         }
 
         // Seek to last 100KB for initial content
@@ -99,66 +100,70 @@ class LogTailService: ObservableObject {
 
         // Set up kqueue monitoring
         let fd = Darwin.open(expandedPath, O_RDONLY | O_EVTONLY)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else {
+            try? handle.close()
+            return nil
+        }
 
+        let queue = DispatchQueue(
+            label: "com.acelogic.ignition.logtail.\(isError ? "stderr" : "stdout")",
+            qos: .userInitiated
+        )
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: [.extend, .delete, .rename],
-            queue: .global(qos: .userInitiated)
+            queue: queue
         )
 
-        source.setEventHandler { [weak self] in
+        // These handlers run on the background queue, so they must be explicitly
+        // nonisolated (@Sendable). Without this, Swift 6 infers @MainActor from
+        // the enclosing method and traps at runtime on the isolation check.
+        source.setEventHandler { @Sendable [weak self, weak source] in
+            guard let source else { return }
             let flags = source.data
             if flags.contains(.delete) || flags.contains(.rename) {
                 // File rotated — re-open after brief delay
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(500))
                     self?.handleFileRotation(path: expandedPath, isError: isError)
                 }
                 return
             }
 
             let newData = handle.readDataToEndOfFile()
-            if let text = String(data: newData, encoding: .utf8) {
-                let newLines = text.components(separatedBy: .newlines)
-                Task { @MainActor [weak self] in
-                    for line in newLines where !line.isEmpty {
-                        self?.appendLine(line, isError: isError)
-                    }
+            guard let text = String(data: newData, encoding: .utf8) else { return }
+            let newLines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+            guard !newLines.isEmpty else { return }
+
+            Task { @MainActor [weak self] in
+                for line in newLines {
+                    self?.appendLine(line, isError: isError)
                 }
             }
         }
 
-        source.setCancelHandler {
+        // The source queue owns closing both descriptors: doing it from stop()
+        // on the main actor could race with an in-flight read or close twice.
+        source.setCancelHandler { @Sendable in
+            try? handle.close()
             Darwin.close(fd)
         }
 
         source.resume()
 
-        if isError {
-            stderrSource = source
-            stderrHandle = handle
-            stderrFD = fd
-        } else {
-            stdoutSource = source
-            stdoutHandle = handle
-            stdoutFD = fd
-        }
+        return LogFileTail(source: source)
     }
 
     private func handleFileRotation(path: String, isError: Bool) {
         if isError {
-            stderrSource?.cancel()
-            stderrSource = nil
-            stderrHandle?.closeFile()
-            stderrHandle = nil
+            stderrTail?.cancel()
+            stderrTail = nil
+            stderrTail = startTailingFile(path: path, isError: true)
         } else {
-            stdoutSource?.cancel()
-            stdoutSource = nil
-            stdoutHandle?.closeFile()
-            stdoutHandle = nil
+            stdoutTail?.cancel()
+            stdoutTail = nil
+            stdoutTail = startTailingFile(path: path, isError: false)
         }
-        // Try to reopen
-        startTailingFile(path: path, isError: isError)
     }
 
     private func appendLine(_ text: String, isError: Bool) {
@@ -170,9 +175,7 @@ class LogTailService: ObservableObject {
     }
 
     deinit {
-        stdoutSource?.cancel()
-        stderrSource?.cancel()
-        if stdoutFD >= 0 { Darwin.close(stdoutFD) }
-        if stderrFD >= 0 { Darwin.close(stderrFD) }
+        stdoutTail?.cancel()
+        stderrTail?.cancel()
     }
 }
